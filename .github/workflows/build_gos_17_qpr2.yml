@@ -15,6 +15,7 @@ on:
       susfs_ref:
         description: 'Reviewed SUSFS branch/tag/commit with a verified 6.18 patch'
         required: true
+        default: 'gki-android17-6.18'
         type: string
       ksun_ref:
         description: 'KernelSU Next ref in pershoot fork'
@@ -45,7 +46,7 @@ jobs:
       KERNEL_SERIES: '6.18'
       KERNEL_REPO: https://github.com/grapheneos/kernel_pixel.git
       KSU_REPO: https://github.com/pershoot/KernelSU-Next.git
-      SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
+      SUSFS_REPO: https://github.com/LingLuo17/susfs4ksu.git
       NOMOUNT_REPO: https://github.com/maxsteeel/nomount.git
 
     steps:
@@ -172,7 +173,8 @@ jobs:
           KROOT="$WORKSPACE/gos-17qpr2/kernel_pixel/aosp"
           NM="$WORKSPACE/gos-17qpr2/nomount"
           git clone "$NOMOUNT_REPO" "$NM"
-          git -C "$NM" checkout --detach "$(git -C "$NM" rev-parse "$NOMOUNT_REF^{commit}")"
+          git -C "$NM" fetch origin "$NOMOUNT_REF"
+          git -C "$NM" checkout --detach FETCH_HEAD
           echo "nomount_sha=$(git -C "$NM" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           cd "$KROOT"
           test ! -e fs/nomount
