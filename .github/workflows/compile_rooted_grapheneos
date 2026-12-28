@@ -1,0 +1,228 @@
+name: Build GOS 17 QPR2 Kernel KSUN SUSFS NoMount
+
+on:
+  workflow_dispatch:
+    inputs:
+      graphene_ref:
+        description: 'GrapheneOS kernel_pixel ref; pin to release tag/commit when available'
+        required: true
+        default: '17-qpr2-muzel'
+        type: string
+      ota_url:
+        description: 'Exact GrapheneOS full OTA URL for grizzly (used only for boot repack)'
+        required: true
+        type: string
+      susfs_ref:
+        description: 'Reviewed SUSFS branch/tag/commit with a verified 6.18 patch'
+        required: true
+        type: string
+      ksun_ref:
+        description: 'KernelSU Next ref in pershoot fork'
+        required: true
+        default: 'dev-susfs'
+        type: string
+      nomount_ref:
+        description: 'NoMount ref'
+        required: true
+        default: 'dev'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gos-kernel-android-worker
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, Linux, X64, android-worker]
+    timeout-minutes: 240
+    env:
+      WORKSPACE: /home/aurelien/workspace
+      DEVICE: grizzly
+      KERNEL_FAMILY: spacecraft
+      KERNEL_SERIES: '6.18'
+      KERNEL_REPO: https://gitlab.com/grapheneos/kernel_pixel.git
+      KSU_REPO: https://github.com/pershoot/KernelSU-Next.git
+      SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
+      NOMOUNT_REPO: https://github.com/maxsteeel/nomount.git
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tools and clean isolated build
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in git curl jq tar unzip python3 patch strings; do command -v "$tool" >/dev/null; done
+          mkdir -p "$WORKSPACE" "$WORKSPACE/tools"
+          rm -rf "$WORKSPACE/gos-17qpr2" "$WORKSPACE/dist/gos-17qpr2"
+          mkdir -p "$WORKSPACE/gos-17qpr2" "$WORKSPACE/dist/gos-17qpr2"
+          df -h "$WORKSPACE"
+
+      - name: Clone GrapheneOS kernel tree and resolve exact source revision
+        id: source
+        shell: bash
+        env:
+          GRAPHENE_REF: ${{ inputs.graphene_ref }}
+        run: |
+          set -euo pipefail
+          SRC="$WORKSPACE/gos-17qpr2/kernel_pixel"
+          git clone --filter=blob:none --recurse-submodules "$KERNEL_REPO" "$SRC"
+          cd "$SRC"
+          git fetch origin "$GRAPHENE_REF"
+          git checkout --detach FETCH_HEAD
+          git submodule update --init --recursive
+          echo "graphene_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          test -f build_spacecraft.sh
+          test -f aosp_manifest.xml
+          test -d aosp
+          test -f aosp/Makefile
+          MAJOR="$(awk '$1=="VERSION" && $2=="=" {print $3;exit}' aosp/Makefile)"
+          MINOR="$(awk '$1=="PATCHLEVEL" && $2=="=" {print $3;exit}' aosp/Makefile)"
+          test "$MAJOR.$MINOR" = "$KERNEL_SERIES" || {
+            echo "::error::Expected 6.18, got $MAJOR.$MINOR in aosp/Makefile"; exit 1;
+          }
+          echo "Kernel source: $(git rev-parse HEAD), $MAJOR.$MINOR"
+
+      - name: Integrate KernelSU Next built-in
+        id: ksu
+        shell: bash
+        env:
+          KSU_REF: ${{ inputs.ksun_ref }}
+        run: |
+          set -euo pipefail
+          KROOT="$WORKSPACE/gos-17qpr2/kernel_pixel/aosp"
+          cd "$KROOT"
+          SETUP_SRC="$WORKSPACE/gos-17qpr2/ksun-setup"
+          git clone "$KSU_REPO" "$SETUP_SRC"
+          git -C "$SETUP_SRC" checkout --detach "$(git -C "$SETUP_SRC" rev-parse "$KSU_REF^{commit}")"
+          echo "ksu_sha=$(git -C "$SETUP_SRC" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # The upstream setup clones KernelSU-Next into the kernel tree.
+          test -f "$SETUP_SRC/kernel/setup.sh"
+          bash "$SETUP_SRC/kernel/setup.sh" "$KSU_REF"
+          test -L drivers/kernelsu
+          test -f KernelSU-Next/kernel/Kconfig
+          grep -q 'KSU_SUSFS' KernelSU-Next/kernel/Kconfig || {
+            echo '::error::Selected KernelSU Next revision lacks SUSFS Kconfig'; exit 1;
+          }
+
+      - name: Integrate SUSFS 6.18 (strict patch application)
+        id: susfs
+        shell: bash
+        env:
+          SUSFS_REF: ${{ inputs.susfs_ref }}
+        run: |
+          set -euo pipefail
+          KROOT="$WORKSPACE/gos-17qpr2/kernel_pixel/aosp"
+          SUSFS="$WORKSPACE/gos-17qpr2/susfs4ksu"
+          git clone "$SUSFS_REPO" "$SUSFS"
+          git -C "$SUSFS" checkout --detach "$(git -C "$SUSFS" rev-parse "$SUSFS_REF^{commit}")"
+          echo "susfs_sha=$(git -C "$SUSFS" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          PATCH="$SUSFS/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch"
+          if [ ! -s "$PATCH" ]; then
+            echo "::error::No reviewed SUSFS Android17/6.18 patch at $PATCH. Do not reuse 6.12/6.1 patches."
+            exit 1
+          fi
+          test -s "$SUSFS/kernel_patches/fs/susfs.c"
+          test -s "$SUSFS/kernel_patches/include/linux/susfs.h"
+          cp -a "$SUSFS/kernel_patches/fs/." "$KROOT/fs/"
+          cp -a "$SUSFS/kernel_patches/include/linux/." "$KROOT/include/linux/"
+          cd "$KROOT"
+          patch --dry-run --batch --forward -p1 < "$PATCH"
+          patch --batch --forward -p1 < "$PATCH"
+          test -z "$(find . -name '*.rej' -print -quit)" || { echo '::error::SUSFS rejects'; exit 1; }
+          grep -q 'susfs' fs/Makefile
+          test -s fs/susfs.c
+
+      - name: Integrate NoMount built-in
+        id: nomount
+        shell: bash
+        env:
+          NOMOUNT_REF: ${{ inputs.nomount_ref }}
+        run: |
+          set -euo pipefail
+          KROOT="$WORKSPACE/gos-17qpr2/kernel_pixel/aosp"
+          NM="$WORKSPACE/gos-17qpr2/nomount"
+          git clone "$NOMOUNT_REPO" "$NM"
+          git -C "$NM" checkout --detach "$(git -C "$NM" rev-parse "$NOMOUNT_REF^{commit}")"
+          echo "nomount_sha=$(git -C "$NM" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          cd "$KROOT"
+          test ! -e fs/nomount
+          ln -s "$NM/kernel/src" fs/nomount
+          grep -Fq 'source "fs/nomount/Kconfig"' fs/Kconfig || \
+            printf '\nsource "fs/nomount/Kconfig"\n' >> fs/Kconfig
+          grep -Fq 'obj-$(CONFIG_NOMOUNT) += nomount/' fs/Makefile || \
+            printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> fs/Makefile
+          test -f fs/nomount/Kconfig
+          test -f fs/nomount/Makefile
+
+      - name: Check Kconfig integration and build full device distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$WORKSPACE/gos-17qpr2/kernel_pixel"
+          cd "$SRC"
+          # A build must use source, not a prebuilt GKI. The device dist also
+          # rebuilds vendor modules, important for kernel/module ABI matching.
+          KLEAF_REPO_MANIFEST=aosp_manifest.xml \
+            ./build_spacecraft.sh --kernel_package=ack --nouse_prebuilt_kernel --lto=full
+
+      - name: Validate compiled config and collect distribution
+        id: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$WORKSPACE/gos-17qpr2/kernel_pixel"
+          DIST="$SRC/out/spacecraft/dist"
+          test -d "$DIST" || { echo "::error::Missing expected dist directory $DIST"; exit 1; }
+          # The actual output config is authoritative, not Kconfig defaults.
+          mapfile -t CONFIGS < <(find "$DIST" -maxdepth 2 -type f \( -name .config -o -name 'config*' \) -print)
+          if [ "${#CONFIGS[@]}" -eq 0 ]; then
+            echo '::error::No compiled .config in dist. Inspect Bazel output before packaging.'
+            exit 1
+          fi
+          FOUND=0
+          for CFG in "${CONFIGS[@]}"; do
+            if grep -qx 'CONFIG_KSU=y' "$CFG" && \
+               grep -qx 'CONFIG_KSU_SUSFS=y' "$CFG" && \
+               grep -qx 'CONFIG_NOMOUNT=y' "$CFG"; then
+              FOUND=1
+              cp "$CFG" "$WORKSPACE/dist/gos-17qpr2/kernel.config"
+              break
+            fi
+          done
+          test "$FOUND" -eq 1 || {
+            echo '::error::CONFIG_KSU, CONFIG_KSU_SUSFS and CONFIG_NOMOUNT must all equal y. Add a reviewed 6.18 defconfig fragment.'
+            exit 1
+          }
+          cp -a "$DIST/." "$WORKSPACE/dist/gos-17qpr2/"
+          echo "dist=$DIST" >> "$GITHUB_OUTPUT"
+
+      - name: Record provenance and upload kernel-only artifacts
+        shell: bash
+        env:
+          GRAPHENE_SHA: ${{ steps.source.outputs.graphene_sha }}
+          KSU_SHA: ${{ steps.ksu.outputs.ksu_sha }}
+          SUSFS_SHA: ${{ steps.susfs.outputs.susfs_sha }}
+          NOMOUNT_SHA: ${{ steps.nomount.outputs.nomount_sha }}
+          OTA_URL: ${{ inputs.ota_url }}
+        run: |
+          set -euo pipefail
+          OUT="$WORKSPACE/dist/gos-17qpr2"
+          jq -n --arg device "$DEVICE" --arg family "$KERNEL_FAMILY" \
+            --arg series "$KERNEL_SERIES" --arg ota "$OTA_URL" \
+            --arg graphene "$GRAPHENE_SHA" --arg ksu "$KSU_SHA" \
+            --arg susfs "$SUSFS_SHA" --arg nomount "$NOMOUNT_SHA" \
+            '{device:$device,kernel_family:$family,kernel_series:$series,ota_url:$ota,graphene_sha:$graphene,ksun_sha:$ksu,susfs_sha:$susfs,nomount_sha:$nomount,mode:"kernel-dist-only",flash_ready:false}' \
+            > "$OUT/build-metadata.json"
+          (cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          echo 'Build completed. Not signed, not OTA-patched, not safe to flash.' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gos-17qpr2-grizzly-kernel-dist
+          path: /home/aurelien/workspace/dist/gos-17qpr2/
+          if-no-files-found: error
+          retention-days: 30
