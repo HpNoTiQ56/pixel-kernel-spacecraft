@@ -199,7 +199,10 @@ jobs:
           KLEAF_REPO_MANIFEST=aosp_manifest.xml \
             tools/bazel build \
               --config=spacecraft \
+              --config=fast \
+              --config=stamp \
               --lto=full \
+          
               //common:kernel_aarch64
 
           echo "=== Compilation terminée ==="
