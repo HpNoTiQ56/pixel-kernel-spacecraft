@@ -68,23 +68,47 @@ jobs:
           GRAPHENE_REF: ${{ inputs.graphene_ref }}
         run: |
           set -euo pipefail
+
+          export PATH="/home/aurelien/.local/bin:$PATH"
+
           SRC="$WORKSPACE/gos-17qpr2/kernel_pixel"
+
           git clone --filter=blob:none --recurse-submodules "$KERNEL_REPO" "$SRC"
           cd "$SRC"
+
           git fetch origin "$GRAPHENE_REF"
           git checkout --detach FETCH_HEAD
           git submodule update --init --recursive
-          echo "graphene_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          # echo "=== Configuration Git ==="
+          # git config --global user.name "Aurelien"
+          # git config --global user.email "aurelien@localhost"
+
+          echo "=== Synchronisation des sources GrapheneOS ==="
+          ./sync.sh
+
+          echo "=== Vérification des sources ==="
           test -f build_spacecraft.sh
           test -f aosp_manifest.xml
           test -d aosp
           test -f aosp/Makefile
+
+          echo "graphene_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
           MAJOR="$(awk '$1=="VERSION" && $2=="=" {print $3;exit}' aosp/Makefile)"
           MINOR="$(awk '$1=="PATCHLEVEL" && $2=="=" {print $3;exit}' aosp/Makefile)"
-          test "$MAJOR.$MINOR" = "$KERNEL_SERIES" || {
-            echo "::error::Expected 6.18, got $MAJOR.$MINOR in aosp/Makefile"; exit 1;
-          }
-          echo "Kernel source: $(git rev-parse HEAD), $MAJOR.$MINOR"
+
+          echo "Kernel détecté : $MAJOR.$MINOR"
+
+          if [ "$MAJOR.$MINOR" != "$KERNEL_SERIES" ]; then
+            echo "::error::Kernel attendu : $KERNEL_SERIES, détecté : $MAJOR.$MINOR"
+            exit 1
+          fi
+
+          echo "=== Sources GrapheneOS prêtes ==="
+          echo "Commit : $(git rev-parse HEAD)"
+          echo "Kernel : $MAJOR.$MINOR"
+          
 
       - name: Integrate KernelSU Next built-in
         id: ksu
