@@ -143,7 +143,8 @@ jobs:
           KROOT="$WORKSPACE/gos-17qpr2/kernel_pixel/aosp"
           SUSFS="$WORKSPACE/gos-17qpr2/susfs4ksu"
           git clone "$SUSFS_REPO" "$SUSFS"
-          git -C "$SUSFS" checkout --detach "$(git -C "$SUSFS" rev-parse "$SUSFS_REF^{commit}")"
+          git -C "$SUSFS" fetch origin "$SUSFS_REF"
+          git -C "$SUSFS" checkout --detach FETCH_HEAD
           echo "susfs_sha=$(git -C "$SUSFS" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           PATCH="$SUSFS/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch"
           if [ ! -s "$PATCH" ]; then
