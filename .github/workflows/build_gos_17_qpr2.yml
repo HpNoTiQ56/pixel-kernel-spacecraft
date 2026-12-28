@@ -6,7 +6,7 @@ on:
       graphene_ref:
         description: 'GrapheneOS kernel_pixel ref; pin to release tag/commit when available'
         required: true
-        default: '17-qpr2-muzel'
+        default: '17-qpr2-spacecraft'
         type: string
       ota_url:
         description: 'Exact GrapheneOS full OTA URL for grizzly (used only for boot repack)'
@@ -186,16 +186,23 @@ jobs:
           test -f fs/nomount/Kconfig
           test -f fs/nomount/Makefile
 
-      - name: Check Kconfig integration and build full device distribution
+      - name: Build GrapheneOS kernel only
         shell: bash
         run: |
           set -euo pipefail
+
           SRC="$WORKSPACE/gos-17qpr2/kernel_pixel"
           cd "$SRC"
-          # A build must use source, not a prebuilt GKI. The device dist also
-          # rebuilds vendor modules, important for kernel/module ABI matching.
+
+          echo "=== Compilation kernel GrapheneOS 6.18 ==="
+
           KLEAF_REPO_MANIFEST=aosp_manifest.xml \
-            ./build_spacecraft.sh --kernel_package=ack --nouse_prebuilt_kernel --lto=full
+            tools/bazel build \
+              --config=spacecraft \
+              --lto=full \
+              //common:kernel_aarch64
+
+          echo "=== Compilation terminée ==="
 
       - name: Validate compiled config and collect distribution
         id: dist
