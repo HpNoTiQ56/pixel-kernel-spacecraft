@@ -121,7 +121,8 @@ jobs:
           cd "$KROOT"
           SETUP_SRC="$WORKSPACE/gos-17qpr2/ksun-setup"
           git clone "$KSU_REPO" "$SETUP_SRC"
-          git -C "$SETUP_SRC" checkout --detach "$(git -C "$SETUP_SRC" rev-parse "$KSU_REF^{commit}")"
+          git -C "$SETUP_SRC" fetch origin "$KSU_REF"
+          git -C "$SETUP_SRC" checkout --detach FETCH_HEAD
           echo "ksu_sha=$(git -C "$SETUP_SRC" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           # The upstream setup clones KernelSU-Next into the kernel tree.
           test -f "$SETUP_SRC/kernel/setup.sh"
